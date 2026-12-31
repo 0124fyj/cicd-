@@ -1,0 +1,108 @@
+name: Push Email Notification
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  send-email:
+    # 删除分支的 push 事件没有 head_commit，跳过即可
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send email via SMTP
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          PUSHER: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import smtplib
+          import ssl
+          from email.message import EmailMessage
+
+
+          def env(name, default=""):
+              return (os.environ.get(name) or default).strip()
+
+
+          host = env("SMTP_HOST", "smtp.qq.com")
+          port = int(env("SMTP_PORT", "465"))
+          user = env("SMTP_USER")
+          password = env("SMTP_PASS")
+          mail_to_raw = env("MAIL_TO")
+
+          missing = [
+              name
+              for name, value in (
+                  ("SMTP_USER", user),
+                  ("SMTP_PASS", password),
+                  ("MAIL_TO", mail_to_raw),
+              )
+              if not value
+          ]
+          if missing:
+              raise SystemExit(
+                  "缺少仓库 Secret: " + ", ".join(missing)
+                  + "。请在 Settings -> Secrets and variables -> Actions 中配置。"
+              )
+
+          recipients = [
+              addr.strip()
+              for addr in mail_to_raw.replace(";", ",").replace("，", ",").replace("、", ",").split(",")
+              if addr.strip()
+          ]
+          if not recipients:
+              raise SystemExit("MAIL_TO 里没有解析出任何收件人邮箱")
+
+          repo = env("REPO_FULL_NAME")
+          branch = env("BRANCH_NAME")
+          pusher = env("PUSHER")
+          sha = env("COMMIT_SHA")
+          message = env("COMMIT_MESSAGE", "(无提交说明)")
+          server = env("SERVER_URL", "https://github.com").rstrip("/")
+          commit_url = f"{server}/{repo}/commit/{sha}"
+
+          msg = EmailMessage()
+          msg["Subject"] = f"[{repo}] {pusher} 推送到 {branch}"
+          msg["From"] = user
+          msg["To"] = ", ".join(recipients)
+          msg.set_content(
+              "\n".join(
+                  [
+                      "有人向代码仓库推送了新的提交：",
+                      "",
+                      f"仓库：{repo}",
+                      f"分支：{branch}",
+                      f"推送人：{pusher}",
+                      f"提交 ID：{sha}",
+                      f"提交说明：{message}",
+                      f"提交链接：{commit_url}",
+                      "",
+                      "—— 来自 GitHub Actions 自动通知",
+                  ]
+              )
+          )
+
+          context = ssl.create_default_context()
+          if port == 465:
+              with smtplib.SMTP_SSL(host, port, context=context, timeout=30) as smtp:
+                  smtp.login(user, password)
+                  smtp.send_message(msg)
+          else:
+              with smtplib.SMTP(host, port, timeout=30) as smtp:
+                  smtp.starttls(context=context)
+                  smtp.login(user, password)
+                  smtp.send_message(msg)
+
+          print(f"邮件已发送给 {len(recipients)} 位收件人: {', '.join(recipients)}")
+          PY
